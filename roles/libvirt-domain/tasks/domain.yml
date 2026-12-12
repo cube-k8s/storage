@@ -12,6 +12,7 @@
   loop:
     - virsh domstate {{ domain.name | quote }}
     - virsh domblklist --inactive --details {{ domain.name | quote }}
+    - virsh dominfo {{ domain.name | quote }}
   register: _ld_info
   changed_when: false
   check_mode: false
@@ -24,6 +25,7 @@
     _ld_cur_vcpus: >-
       {{ _ld_xml.stdout | regex_findall('<vcpu[^>]*>([0-9]+)</vcpu>') | first | int }}
     _ld_blklist: "{{ _ld_info.results[1].stdout }}"
+    _ld_autostart: "{{ _ld_info.results[2].stdout is search('Autostart: +enable') }}"
     _ld_snap_name: "{{ (domain.root_lv.lv ~ '-' ~ libvirt_snapshot_suffix) if libvirt_snapshot_suffix | length > 0 else '' }}"
 
 - name: "{{ domain.name }} | Check for existing snapshot"
@@ -46,6 +48,7 @@
       running={{ _ld_running }}
       memory {{ _ld_cur_mem_mib }} -> {{ domain.memory_mib | default(_ld_cur_mem_mib) }} MiB,
       vcpus {{ _ld_cur_vcpus }} -> {{ domain.vcpus | default(_ld_cur_vcpus) }},
+      autostart {{ _ld_autostart }} -> {{ domain.autostart | default(_ld_autostart) }},
       snapshot={{ _ld_snap_name if _ld_snap_create else 'none' }}
 
 # --- Extra disks (hot-pluggable; no restart needed) -------------------------
@@ -139,7 +142,9 @@
 - name: "{{ domain.name }} | Manage autostart"
   ansible.builtin.command: >-
     virsh autostart {{ domain.name | quote }} {{ '' if domain.autostart else '--disable' }}
-  when: domain.autostart is defined
+  when:
+    - domain.autostart is defined
+    - (domain.autostart | bool) != (_ld_autostart | bool)
   changed_when: true
 
 - name: "{{ domain.name }} | Start domain again"

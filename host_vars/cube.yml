@@ -8,7 +8,8 @@ libvirt_domains:
   - name: file-sever
     root_lv: { vg: cube, lv: file-sever }
     memory_mib: 4096
-    vcpus: 1
+    vcpus: 2
+    autostart: true
     disks:
       # Dedicated /home for UniFi OS Server (its installer needs 15 GB free under
       # /home; container image and data live in /home/uosserver).

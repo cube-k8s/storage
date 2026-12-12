@@ -190,7 +190,7 @@ and full integration on a fresh Debian VM with a real KDC.
 
 ## Status (verified against the code, Dec 2026)
 
-2026-12-12: VM `file-sever` raised to 4 GB RAM (1 vCPU), given a 32 GB `/home` disk, upgraded Debian 12 → 13
+2026-12-12: VM `file-sever` raised to 4 GB RAM and 2 vCPUs (autostart on), given a 32 GB `/home` disk, upgraded Debian 12 → 13
 (kernel 6.12), and UniFi OS Server 6.0.24 installed. Rollback LVM snapshot `cube/file-sever-pre-trixie` (15 GB)
 still exists on the hypervisor; it slows writes and becomes invalid if it fills, so drop it once things are confirmed
 (see Commands). Pre-upgrade backups (/etc, KDC dump, dpkg selections) are in `/var/backups/pre-trixie` on the VM.
@@ -222,7 +222,7 @@ Open gaps:
   `set-inform http://10.10.10.110:8080/inform` (or DHCP option 43 / DNS) and the `firewall` VM must allow
   LAN → 10.10.10.110:8080/tcp, 3478/udp.
 - Installer requirements: Debian 13+/Ubuntu 24.04+, podman ≥ 4.9.3 at `/usr/bin/podman`, 15 GB free under `/home`,
-  2 GB in `/tmp` and `/var/tmp`. Ubiquiti suggests 2 cores / 2 GB RAM for ≤25 devices; the VM has 1 vCPU / 4 GB.
+  2 GB in `/tmp` and `/var/tmp`. Ubiquiti suggests 2 cores / 2 GB RAM for ≤25 devices; the VM has 2 vCPUs / 4 GB.
 - To bump the pinned installer: query
   `https://fw-update.ubnt.com/api/firmware-latest?filter=eq~~product~~unifi-os-server&filter=eq~~platform~~linux-x64`
   for `_links.data.href` and `sha256_checksum`.
