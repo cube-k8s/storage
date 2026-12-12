@@ -1,0 +1,22 @@
+---
+# debian-release-upgrade role - Default variables
+#
+# Upgrades a Debian host by exactly one major release, keeping existing config
+# files (dpkg --force-confold) so Ansible-managed configs are not replaced by
+# package defaults. Does nothing once the host is on the target release.
+
+debian_upgrade_from: bookworm   # Debian 12
+debian_upgrade_to: trixie       # Debian 13
+debian_upgrade_to_major: 13
+
+# Backups taken on the host before upgrading
+debian_upgrade_backup_dir: "/var/backups/pre-{{ debian_upgrade_to }}"
+
+# Minimum free space on / (MB) before starting
+debian_upgrade_min_free_mb: 5000
+
+# Services that must be active after the upgrade (oneshot units in 'active (exited)' count)
+debian_upgrade_verify_services: []
+
+# Max seconds for each apt phase
+debian_upgrade_apt_timeout: 3600

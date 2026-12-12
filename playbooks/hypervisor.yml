@@ -1,0 +1,18 @@
+---
+# Manage VM definitions on the KVM hypervisor (memory, vCPUs, extra disks).
+#
+# Usage:
+#   ansible-playbook playbooks/hypervisor.yml
+#   # with a rollback snapshot of each VM's root disk (VM is shut down for it):
+#   ansible-playbook playbooks/hypervisor.yml -e libvirt_snapshot_suffix=pre-trixie
+#   # remove that snapshot once you're happy:
+#   ansible-playbook playbooks/hypervisor.yml -e libvirt_snapshot_suffix=pre-trixie -e libvirt_snapshot_state=absent
+
+- name: Manage libvirt domains
+  hosts: hypervisors
+  become: true
+  gather_facts: false
+
+  roles:
+    - role: libvirt-domain
+      tags: libvirt

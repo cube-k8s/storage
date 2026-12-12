@@ -1,0 +1,46 @@
+---
+# unifi-os-server role - Default variables
+#
+# Installs Ubiquiti UniFi OS Server (self-hosted UniFi OS, rootless Podman) on
+# Debian 13+ / Ubuntu 24.04+. The installer is only run when UniFi OS Server is
+# not installed yet; later updates are done from the UniFi web UI.
+
+# Pinned installer (x64). Version, URL and SHA-256 from Ubiquiti's firmware API:
+#   https://fw-update.ubnt.com/api/firmware-latest?filter=eq~~product~~unifi-os-server&filter=eq~~platform~~linux-x64
+uos_server_version: "6.0.24"
+uos_server_installer_url: "https://fw-download.ubnt.com/data/unifi-os-server/e092-linux-x64-6.0.24-505c8a4f-4ea0-58f5-8d6b-51c934151388.24-x64"
+uos_server_installer_sha256: "521b5ba4c627ad8a67e847a7bc935927db98892c2f93188a8f88f803df1cbcd4"
+uos_server_installer_path: "/var/tmp/uos-server-installer-{{ uos_server_version }}-x64"
+uos_server_install_timeout: 1800
+
+# Prerequisites (podman must end up at /usr/bin/podman)
+uos_server_packages:
+  - podman
+  - uidmap
+  - slirp4netns
+  - passt
+uos_server_podman_min_version: "4.9.3"
+
+# Optional dedicated disk for /home. The installer checks for 15 GB free under
+# /home, and the container image and data live in /home/uosserver.
+# When set, the device is formatted ext4 if it has no filesystem, the current
+# /home contents are copied onto it, and it is mounted at /home.
+uos_server_home_device: ""
+
+# Swap file (MB) added on / ; the installer warns when swap is small. 0 = none.
+uos_server_swapfile_path: /swapfile
+uos_server_swapfile_size_mb: 0
+
+# Size limit for /tmp when it is a tmpfs (Debian 13 default is 50% of RAM, which
+# can be under the installer's 2 GB requirement). tmpfs only uses RAM for what it
+# actually holds. Empty = leave unchanged.
+uos_server_tmpfs_size: 3G
+
+# Free space (GB) the installer requires per path
+uos_server_required_free_gb:
+  /home: 15
+  /var/tmp: 2
+  /tmp: 2
+
+# Web UI port (host side)
+uos_server_ui_port: 11443

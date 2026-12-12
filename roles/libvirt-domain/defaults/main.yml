@@ -1,0 +1,27 @@
+---
+# libvirt-domain role - Default variables
+#
+# Manages the persistent definition of existing libvirt/KVM domains on a hypervisor:
+# memory, vCPUs, extra LVM-backed disks and autostart. Changes to memory or vCPUs
+# need a cold restart: the role shuts the domain down gracefully, applies them and
+# starts it again (only if it was running before).
+#
+# libvirt_domains:
+#   - name: file-sever                       # libvirt domain name
+#     root_lv: { vg: cube, lv: file-sever }  # LV backing the boot disk (for snapshots)
+#     memory_mib: 4096
+#     vcpus: 1
+#     autostart: true                        # optional; left unmanaged when omitted
+#     disks:                                 # extra disks, created as LVs and attached
+#       - { vg: cube, lv: file-sever-home, size: 32g, target: vdh, serial: uos-home }
+libvirt_domains: []
+
+# Optional LVM snapshot of each domain's root_lv, taken while the domain is shut off.
+# Pass on the command line, e.g. -e libvirt_snapshot_suffix=pre-trixie
+# Remove it later with:  -e libvirt_snapshot_suffix=pre-trixie -e libvirt_snapshot_state=absent
+libvirt_snapshot_suffix: ""
+libvirt_snapshot_state: present
+libvirt_snapshot_size: 15g
+
+# Seconds to wait for a graceful (ACPI) shutdown before failing
+libvirt_shutdown_timeout: 300

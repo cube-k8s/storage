@@ -1,0 +1,126 @@
+---
+# debian-release-upgrade role - Main tasks
+
+- name: Check whether the host is already on the target release
+  ansible.builtin.set_fact:
+    _du_needed: "{{ (ansible_distribution_major_version | int) < (debian_upgrade_to_major | int) }}"
+
+- name: Upgrade {{ debian_upgrade_from }} -> {{ debian_upgrade_to }}
+  when: _du_needed
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+    APT_LISTCHANGES_FRONTEND: none
+    NEEDRESTART_MODE: a
+  block:
+    - name: Validate preconditions
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Debian'
+          - (ansible_distribution_major_version | int) == (debian_upgrade_to_major | int) - 1
+          - (ansible_mounts | selectattr('mount', 'equalto', '/') | first).size_available > debian_upgrade_min_free_mb * 1024 * 1024
+        fail_msg: >-
+          Refusing to upgrade: needs Debian {{ (debian_upgrade_to_major | int) - 1 }}
+          and at least {{ debian_upgrade_min_free_mb }} MB free on /.
+
+    - name: Create backup directory
+      ansible.builtin.file:
+        path: "{{ debian_upgrade_backup_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Back up /etc
+      ansible.builtin.command:
+        cmd: tar -czf {{ debian_upgrade_backup_dir }}/etc.tar.gz -C / etc
+        creates: "{{ debian_upgrade_backup_dir }}/etc.tar.gz"
+
+    - name: Check for a Kerberos KDC database
+      ansible.builtin.stat:
+        path: /usr/sbin/kdb5_util
+      register: _du_kdb5
+
+    - name: Dump Kerberos KDC database
+      ansible.builtin.command:
+        cmd: kdb5_util dump {{ debian_upgrade_backup_dir }}/krb5kdc.dump
+        creates: "{{ debian_upgrade_backup_dir }}/krb5kdc.dump"
+      when: _du_kdb5.stat.exists
+
+    - name: Record installed package list
+      ansible.builtin.shell:
+        cmd: dpkg --get-selections > {{ debian_upgrade_backup_dir }}/dpkg-selections.txt
+        creates: "{{ debian_upgrade_backup_dir }}/dpkg-selections.txt"
+
+    - name: Fully update the current release first
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+        dpkg_options: force-confold,force-confdef
+
+    - name: Find apt source files
+      ansible.builtin.find:
+        paths: /etc/apt/sources.list.d
+        patterns: "*.list,*.sources"
+      register: _du_sources
+
+    - name: Point apt sources at {{ debian_upgrade_to }}
+      ansible.builtin.replace:
+        path: "{{ item }}"
+        regexp: '\b{{ debian_upgrade_from }}\b'
+        replace: "{{ debian_upgrade_to }}"
+      loop: "{{ ['/etc/apt/sources.list'] + (_du_sources.files | map(attribute='path') | list) }}"
+      failed_when: false
+
+    - name: Refresh package lists for {{ debian_upgrade_to }}
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Minimal upgrade (no new packages)
+      ansible.builtin.command: >-
+        apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef
+        upgrade --without-new-pkgs
+      async: "{{ debian_upgrade_apt_timeout }}"
+      poll: 15
+      changed_when: true
+
+    - name: Full upgrade
+      ansible.builtin.command: >-
+        apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef
+        full-upgrade
+      async: "{{ debian_upgrade_apt_timeout }}"
+      poll: 15
+      changed_when: true
+
+    - name: Remove packages that are no longer needed
+      ansible.builtin.apt:
+        autoremove: true
+
+    - name: Reboot into {{ debian_upgrade_to }}
+      ansible.builtin.reboot:
+        reboot_timeout: 900
+
+    - name: Refresh facts after reboot
+      ansible.builtin.setup:
+
+    - name: Confirm the new release
+      ansible.builtin.assert:
+        that: (ansible_distribution_major_version | int) == (debian_upgrade_to_major | int)
+        fail_msg: "Still on Debian {{ ansible_distribution_major_version }} after upgrade"
+
+- name: Verify services are active
+  ansible.builtin.command: systemctl is-active {{ item }}.service
+  loop: "{{ debian_upgrade_verify_services }}"
+  register: _du_active
+  changed_when: false
+  check_mode: false
+  failed_when: _du_active.stdout | trim != 'active'
+
+- name: List failed systemd units
+  ansible.builtin.command: systemctl --failed --no-legend --plain
+  register: _du_failed
+  changed_when: false
+  check_mode: false
+
+- name: Report failed units
+  ansible.builtin.debug:
+    msg: "{{ _du_failed.stdout_lines if _du_failed.stdout_lines else 'No failed units' }}"

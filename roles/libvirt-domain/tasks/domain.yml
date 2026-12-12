@@ -1,0 +1,163 @@
+---
+# libvirt-domain role - Tasks for one domain (loop_var: domain)
+
+- name: "{{ domain.name }} | Read persistent definition"
+  ansible.builtin.command: virsh dumpxml --inactive {{ domain.name | quote }}
+  register: _ld_xml
+  changed_when: false
+  check_mode: false
+
+- name: "{{ domain.name }} | Read state and attached disks"
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - virsh domstate {{ domain.name | quote }}
+    - virsh domblklist --inactive --details {{ domain.name | quote }}
+  register: _ld_info
+  changed_when: false
+  check_mode: false
+
+- name: "{{ domain.name }} | Compute required changes"
+  ansible.builtin.set_fact:
+    _ld_running: "{{ _ld_info.results[0].stdout | trim == 'running' }}"
+    _ld_cur_mem_mib: >-
+      {{ (_ld_xml.stdout | regex_findall("<memory unit='KiB'>([0-9]+)</memory>") | first | int) // 1024 }}
+    _ld_cur_vcpus: >-
+      {{ _ld_xml.stdout | regex_findall('<vcpu[^>]*>([0-9]+)</vcpu>') | first | int }}
+    _ld_blklist: "{{ _ld_info.results[1].stdout }}"
+    _ld_snap_name: "{{ (domain.root_lv.lv ~ '-' ~ libvirt_snapshot_suffix) if libvirt_snapshot_suffix | length > 0 else '' }}"
+
+- name: "{{ domain.name }} | Check for existing snapshot"
+  ansible.builtin.command: lvs --noheadings -o lv_name {{ domain.root_lv.vg }}/{{ _ld_snap_name }}
+  register: _ld_snap
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: _ld_snap_name | length > 0
+
+- name: "{{ domain.name }} | Decide whether a cold restart is needed"
+  ansible.builtin.set_fact:
+    _ld_mem_change: "{{ domain.memory_mib is defined and (domain.memory_mib | int) != (_ld_cur_mem_mib | int) }}"
+    _ld_cpu_change: "{{ domain.vcpus is defined and (domain.vcpus | int) != (_ld_cur_vcpus | int) }}"
+    _ld_snap_create: "{{ _ld_snap_name | length > 0 and libvirt_snapshot_state == 'present' and _ld_snap.rc != 0 }}"
+
+- name: "{{ domain.name }} | Report planned changes"
+  ansible.builtin.debug:
+    msg: >-
+      running={{ _ld_running }}
+      memory {{ _ld_cur_mem_mib }} -> {{ domain.memory_mib | default(_ld_cur_mem_mib) }} MiB,
+      vcpus {{ _ld_cur_vcpus }} -> {{ domain.vcpus | default(_ld_cur_vcpus) }},
+      snapshot={{ _ld_snap_name if _ld_snap_create else 'none' }}
+
+# --- Extra disks (hot-pluggable; no restart needed) -------------------------
+
+- name: "{{ domain.name }} | Ensure LVs for extra disks exist"
+  community.general.lvol:
+    vg: "{{ item.vg }}"
+    lv: "{{ item.lv }}"
+    size: "{{ item.size }}"
+    shrink: false
+  loop: "{{ domain.disks | default([]) }}"
+  loop_control:
+    label: "{{ item.vg }}/{{ item.lv }}"
+
+- name: "{{ domain.name }} | Fail if a disk target is already used by another device"
+  ansible.builtin.assert:
+    that: >-
+      item.target not in _ld_blklist.split()
+      or ('/dev/' ~ item.vg ~ '/' ~ item.lv) in _ld_blklist.split()
+    fail_msg: "Target {{ item.target }} on {{ domain.name }} is already in use"
+    quiet: true
+  loop: "{{ domain.disks | default([]) }}"
+  loop_control:
+    label: "{{ item.target }}"
+
+# --- Cold changes -----------------------------------------------------------
+
+- name: "{{ domain.name }} | Cold changes"
+  when: _ld_mem_change or _ld_cpu_change or _ld_snap_create
+  block:
+    - name: "{{ domain.name }} | Shut down domain gracefully"
+      ansible.builtin.command: virsh shutdown {{ domain.name | quote }}
+      when: _ld_running
+      changed_when: true
+
+    - name: "{{ domain.name }} | Wait for domain to be shut off"
+      ansible.builtin.command: virsh domstate {{ domain.name | quote }}
+      register: _ld_state
+      until: _ld_state.stdout | trim == 'shut off'
+      retries: "{{ (libvirt_shutdown_timeout | int) // 5 }}"
+      delay: 5
+      changed_when: false
+      when: _ld_running and not ansible_check_mode
+
+    - name: "{{ domain.name }} | Create LVM snapshot of root disk"
+      community.general.lvol:
+        vg: "{{ domain.root_lv.vg }}"
+        lv: "{{ domain.root_lv.lv }}"
+        snapshot: "{{ _ld_snap_name }}"
+        size: "{{ libvirt_snapshot_size }}"
+      when: _ld_snap_create
+
+    - name: "{{ domain.name }} | Set maximum memory"
+      ansible.builtin.command: virsh setmaxmem {{ domain.name | quote }} {{ domain.memory_mib }}M --config
+      when: _ld_mem_change
+      changed_when: true
+
+    - name: "{{ domain.name }} | Set current memory"
+      ansible.builtin.command: virsh setmem {{ domain.name | quote }} {{ domain.memory_mib }}M --config
+      when: _ld_mem_change
+      changed_when: true
+
+    - name: "{{ domain.name }} | Set maximum vCPUs"
+      ansible.builtin.command: virsh setvcpus {{ domain.name | quote }} {{ domain.vcpus }} --config --maximum
+      when: _ld_cpu_change
+      changed_when: true
+
+    - name: "{{ domain.name }} | Set vCPUs"
+      ansible.builtin.command: virsh setvcpus {{ domain.name | quote }} {{ domain.vcpus }} --config
+      when: _ld_cpu_change
+      changed_when: true
+
+- name: "{{ domain.name }} | Re-read state after cold changes"
+  ansible.builtin.command: virsh domstate {{ domain.name | quote }}
+  register: _ld_state_now
+  changed_when: false
+  check_mode: false
+
+- name: "{{ domain.name }} | Attach extra disks"
+  ansible.builtin.command: >-
+    virsh attach-disk {{ domain.name | quote }} /dev/{{ item.vg }}/{{ item.lv }} {{ item.target }}
+    --targetbus virtio --driver qemu --subdriver raw --cache none --io native
+    {{ ('--serial ' ~ item.serial) if item.serial is defined else '' }}
+    --config {{ '--live' if _ld_state_now.stdout | trim == 'running' else '' }}
+  loop: "{{ domain.disks | default([]) }}"
+  loop_control:
+    label: "{{ item.target }} <- {{ item.vg }}/{{ item.lv }}"
+  when: ('/dev/' ~ item.vg ~ '/' ~ item.lv) not in _ld_blklist.split()
+  changed_when: true
+
+- name: "{{ domain.name }} | Manage autostart"
+  ansible.builtin.command: >-
+    virsh autostart {{ domain.name | quote }} {{ '' if domain.autostart else '--disable' }}
+  when: domain.autostart is defined
+  changed_when: true
+
+- name: "{{ domain.name }} | Start domain again"
+  ansible.builtin.command: virsh start {{ domain.name | quote }}
+  when:
+    - _ld_running
+    - _ld_state_now.stdout | trim != 'running'
+  changed_when: true
+
+# --- Snapshot removal -------------------------------------------------------
+
+- name: "{{ domain.name }} | Remove LVM snapshot"
+  community.general.lvol:
+    vg: "{{ domain.root_lv.vg }}"
+    lv: "{{ _ld_snap_name }}"
+    state: absent
+    force: true
+  when:
+    - _ld_snap_name | length > 0
+    - libvirt_snapshot_state == 'absent'
+    - _ld_snap.rc == 0

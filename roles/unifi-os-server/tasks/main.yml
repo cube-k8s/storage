@@ -1,0 +1,271 @@
+---
+# unifi-os-server role - Main tasks
+
+- name: Validate platform
+  ansible.builtin.assert:
+    that:
+      - ansible_architecture == 'x86_64'
+      - (ansible_distribution == 'Debian' and (ansible_distribution_major_version | int) >= 13)
+        or (ansible_distribution == 'Ubuntu' and (ansible_distribution_version is version('24.04', '>=')))
+    fail_msg: >-
+      UniFi OS Server needs x86_64 Debian 13+ or Ubuntu 24.04+
+      (found {{ ansible_distribution }} {{ ansible_distribution_version }} {{ ansible_architecture }}).
+
+# --- Dedicated /home disk ---------------------------------------------------
+
+- name: Dedicated /home disk
+  when: uos_server_home_device | length > 0
+  tags: [unifi, storage]
+  block:
+    - name: Check /home device exists
+      ansible.builtin.stat:
+        path: "{{ uos_server_home_device }}"
+        follow: true
+      register: _uos_dev
+      failed_when: not _uos_dev.stat.exists
+
+    - name: Create ext4 filesystem if the device is blank
+      community.general.filesystem:
+        dev: "{{ uos_server_home_device }}"
+        fstype: ext4
+        opts: -L home
+        force: false
+
+    - name: Read filesystem UUID
+      ansible.builtin.command: blkid -s UUID -o value {{ uos_server_home_device }}
+      register: _uos_uuid
+      changed_when: false
+      check_mode: false
+
+    - name: Check whether /home is already a mount point
+      ansible.builtin.command: findmnt -n -o SOURCE /home
+      register: _uos_home_mnt
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Copy existing /home onto the new disk
+      when: _uos_home_mnt.rc != 0
+      block:
+        - name: Mount new disk temporarily
+          ansible.posix.mount:
+            src: "UUID={{ _uos_uuid.stdout }}"
+            path: /mnt/home-new
+            fstype: ext4
+            state: ephemeral
+
+        - name: Copy /home contents (preserving owners, modes, ACLs, xattrs)
+          ansible.builtin.command: cp -a --no-clobber /home/. /mnt/home-new/
+          changed_when: true
+
+        - name: Unmount temporary mount
+          ansible.posix.mount:
+            path: /mnt/home-new
+            state: unmounted
+
+    - name: Mount new disk at /home (persistent)
+      ansible.posix.mount:
+        src: "UUID={{ _uos_uuid.stdout }}"
+        path: /home
+        fstype: ext4
+        opts: defaults
+        dump: "0"
+        passno: "2"
+        state: mounted
+
+    - name: Remove temporary mount point
+      ansible.builtin.file:
+        path: /mnt/home-new
+        state: absent
+
+# --- Swap -------------------------------------------------------------------
+
+- name: Swap file
+  when: (uos_server_swapfile_size_mb | int) > 0
+  tags: [unifi, swap]
+  block:
+    - name: Check swap file
+      ansible.builtin.stat:
+        path: "{{ uos_server_swapfile_path }}"
+      register: _uos_swap
+
+    - name: Create swap file
+      ansible.builtin.command: >-
+        dd if=/dev/zero of={{ uos_server_swapfile_path }} bs=1M count={{ uos_server_swapfile_size_mb }} status=none
+      when: not _uos_swap.stat.exists
+      changed_when: true
+
+    - name: Secure swap file permissions
+      ansible.builtin.file:
+        path: "{{ uos_server_swapfile_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Format swap file
+      ansible.builtin.command: mkswap {{ uos_server_swapfile_path }}
+      when: not _uos_swap.stat.exists
+      changed_when: true
+
+    - name: Add swap file to fstab
+      ansible.posix.mount:
+        src: "{{ uos_server_swapfile_path }}"
+        path: none
+        fstype: swap
+        opts: sw
+        dump: "0"
+        passno: "0"
+        state: present
+
+    - name: Check active swap
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: _uos_swapon
+      changed_when: false
+      check_mode: false
+
+    - name: Enable swap file
+      ansible.builtin.command: swapon {{ uos_server_swapfile_path }}
+      when: uos_server_swapfile_path not in _uos_swapon.stdout_lines
+      changed_when: true
+
+# --- /tmp size -----------------------------------------------------------------
+
+- name: Check whether /tmp is a tmpfs
+  ansible.builtin.command: findmnt -n -o FSTYPE /tmp
+  register: _uos_tmp_fs
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  tags: [unifi, tmp]
+
+- name: Raise /tmp tmpfs size limit
+  when:
+    - uos_server_tmpfs_size | length > 0
+    - _uos_tmp_fs.stdout | trim == 'tmpfs'
+  tags: [unifi, tmp]
+  block:
+    - name: Create tmp.mount drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/tmp.mount.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Set tmpfs size for /tmp
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/tmp.mount.d/size.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (unifi-os-server role)
+          [Mount]
+          Options=mode=1777,strictatime,nosuid,nodev,size={{ uos_server_tmpfs_size }},nr_inodes=1m
+      register: _uos_tmp_conf
+
+    - name: Reload systemd and apply new /tmp size live
+      ansible.builtin.shell: systemctl daemon-reload && mount -o remount,size={{ uos_server_tmpfs_size }} /tmp
+      when: _uos_tmp_conf.changed
+      changed_when: true
+
+# --- Prerequisites ------------------------------------------------------------
+
+- name: Install prerequisites
+  ansible.builtin.apt:
+    name: "{{ uos_server_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  tags: [unifi, packages]
+
+- name: Read podman version
+  ansible.builtin.command: /usr/bin/podman --version
+  register: _uos_podman
+  changed_when: false
+  check_mode: false
+
+- name: Validate podman version
+  ansible.builtin.assert:
+    that: (_uos_podman.stdout.split() | last) is version(uos_server_podman_min_version, '>=')
+    fail_msg: "Podman {{ uos_server_podman_min_version }}+ required, found: {{ _uos_podman.stdout }}"
+    quiet: true
+
+# --- Install ------------------------------------------------------------------
+
+- name: Check whether UniFi OS Server is installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/uosserver
+  register: _uos_bin
+
+- name: Install UniFi OS Server {{ uos_server_version }}
+  when: not _uos_bin.stat.exists
+  tags: [unifi, install]
+  block:
+    - name: Check free space required by the installer
+      ansible.builtin.shell: df --output=avail -B1M {{ item.key }} | tail -1
+      loop: "{{ uos_server_required_free_gb | dict2items }}"
+      loop_control:
+        label: "{{ item.key }} >= {{ item.value }} GiB"
+      register: _uos_free
+      changed_when: false
+      check_mode: false
+      failed_when: (_uos_free.stdout | trim | int) < (item.value | int) * 1024
+
+    - name: Download installer (checksum verified)
+      ansible.builtin.get_url:
+        url: "{{ uos_server_installer_url }}"
+        dest: "{{ uos_server_installer_path }}"
+        checksum: "sha256:{{ uos_server_installer_sha256 }}"
+        mode: "0755"
+        timeout: 120
+
+    - name: Run installer (answers yes to its prompt)
+      ansible.builtin.shell: yes y | {{ uos_server_installer_path }}
+      args:
+        creates: /usr/local/bin/uosserver
+      async: "{{ uos_server_install_timeout }}"
+      poll: 15
+      register: _uos_install
+
+    - name: Show installer output
+      ansible.builtin.debug:
+        var: _uos_install.stdout_lines
+
+  always:
+    - name: Remove installer
+      ansible.builtin.file:
+        path: "{{ uos_server_installer_path }}"
+        state: absent
+
+# --- Service ------------------------------------------------------------------
+
+- name: Enable and start UniFi OS Server services
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - uosserver
+    - uosserver-updater
+  tags: [unifi, services]
+
+- name: Wait for the web UI port
+  ansible.builtin.wait_for:
+    port: "{{ uos_server_ui_port }}"
+    timeout: 600
+  tags: [unifi, services]
+
+- name: Read installed version
+  ansible.builtin.command: /usr/local/bin/uosserver version
+  register: _uos_version
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Show access details
+  ansible.builtin.debug:
+    msg:
+      - "UniFi OS Server: {{ _uos_version.stdout | default('?') | trim }}"
+      - "Web UI: https://{{ ansible_fqdn }}:{{ uos_server_ui_port }}  (https://{{ ansible_default_ipv4.address }}:{{ uos_server_ui_port }})"
+      - "Device inform URL: http://{{ ansible_default_ipv4.address }}:8080/inform"

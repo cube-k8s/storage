@@ -1,0 +1,25 @@
+---
+# Upgrade the file server from Debian 12 (bookworm) to 13 (trixie).
+#
+# Take a rollback snapshot first (shuts the VM down briefly):
+#   ansible-playbook playbooks/hypervisor.yml -e libvirt_snapshot_suffix=pre-trixie
+# Then:
+#   ansible-playbook playbooks/upgrade-debian.yml
+#
+# Rollback (on the hypervisor, VM shut off): lvconvert --merge cube/file-sever-pre-trixie
+# The snapshot only covers the root disk, not the data disks or /home.
+
+- name: Upgrade Debian release
+  hosts: fileservers
+  become: true
+  serial: 1
+
+  roles:
+    - role: debian-release-upgrade
+      vars:
+        debian_upgrade_verify_services:
+          - smbd
+          - nfs-server
+          - krb5-kdc
+          - krb5-admin-server
+      tags: upgrade

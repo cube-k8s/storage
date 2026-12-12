@@ -6,12 +6,19 @@ Guidance for Claude Code when working in this repository. This file replaces the
 ## Project
 
 Ansible project that deploys a **home lab file server** on Debian: **SMB (Samba)** and **NFSv4** shares, both
-secured with **MIT Kerberos**. It also includes an optional KDC role and NFS client setup for Kubernetes worker nodes.
+secured with **MIT Kerberos**. It also includes an optional KDC role, NFS client setup for Kubernetes worker nodes,
+**UniFi OS Server**, and management of the VM itself on its KVM hypervisor.
 
-- Realm `CUBE.K8S`, domain `cube.k8s`. The KDC and file server run on the **same host** (`fileserver01` →
-  `file-server.cube.k8s`). Clients are `k8s-worker-01..03`.
-- Current shares: `socialpro`, `photos-vol`, `photos-lib` under `/srv/shares/`.
-- Target OS: Debian 11+, managed with systemd and apt. Controller: Ansible 2.9+.
+- Realm `CUBE.K8S`, domain `cube.k8s`. The KDC, file server and UniFi OS Server run on the **same VM**
+  (`fileserver01` → `file-server.cube.k8s` = `10.10.10.110`, Debian 13, root SSH).
+- That VM is the libvirt domain **`file-sever`** (sic) on the hypervisor **`cube`** (`cube.host` = `192.168.1.216`,
+  Arch Linux, SSH as `gustavo` + passwordless sudo; root SSH is refused). The VM sits on the internal bridge
+  `virtbr1` (10.10.10.0/24) behind the `firewall` VM; the LAN is 192.168.1.0/24.
+- VM disks are LVM volumes on the hypervisor: root `cube/file-sever`, `/home` `cube/file-sever-home` (serial
+  `uos-home`), data `storage/{socialpro,photos-vol,photos-lib}`, `cube/{postgres-data,gitlab-data}`,
+  all mounted under `/srv/shares/` by UUID.
+- Clients are `k8s-worker-01..03` (VMs, usually shut off).
+- Controller: Ansible from Homebrew (ansible-core 2.22) on macOS.
 
 ## Commands
 
@@ -40,6 +47,16 @@ python3 tests/test_config_validation.py              # checks that roles contain
 ./scripts/test-kdc-connectivity.sh | ./scripts/test-nfs-mount.sh | ./scripts/verify-users.sh
 ```
 
+```bash
+# Hypervisor / VM definition (memory, vCPUs, extra disks) — shuts the VM down only if memory/vCPUs change
+ansible-playbook playbooks/hypervisor.yml [--check]
+ansible-playbook playbooks/hypervisor.yml -e libvirt_snapshot_suffix=pre-trixie                          # + root-disk LVM snapshot
+ansible-playbook playbooks/hypervisor.yml -e libvirt_snapshot_suffix=pre-trixie -e libvirt_snapshot_state=absent  # drop it
+
+ansible-playbook playbooks/upgrade-debian.yml      # one-release Debian upgrade (12→13), keeps existing configs
+ansible-playbook playbooks/unifi-os-server.yml     # UniFi OS Server (podman, /home disk, swap, installer)
+```
+
 Use role tags to run part of a play (`--tags samba`, `--tags nfs`, `--tags kdc`, `--tags keytabs`, `--tags verify`).
 
 ## Layout
@@ -47,14 +64,18 @@ Use role tags to run part of a play (`--tags samba`, `--tags nfs`, `--tags kdc`,
 ```
 ansible.cfg            inventory=inventory/hosts.yml, roles_path=roles, become=True, yaml callback,
                        fact cache in /tmp/ansible_facts, log to ./ansible.log (large, gitignored)
-inventory/hosts.yml    groups: kdc, fileservers (same host, fileserver01), nfs_clients (k8s workers)
+inventory/hosts.yml    groups: kdc, fileservers, unifi_os_servers (all = fileserver01), hypervisors (cube),
+                       nfs_clients (k8s workers)
 inventory/localhost.yml local NFS-client inventory
 group_vars/            fileservers.yml, kdc.yml   → REAL CONFIG + SECRETS, gitignored (vault them)
                        *_example.yml              → committed templates of the above
-                       nfs_clients.yml            → committed
+                       nfs_clients.yml, unifi_os_servers.yml → committed
 host_vars/fileserver01.yml
-playbooks/             site.yml, all-in-one.yml, kdc.yml, nfs-client.yml, deploy-nfs-client-keytabs.yml
-roles/                 common, kerberos-client, kerberos-kdc, shares, samba, nfs-server, nfs-client
+host_vars/cube.yml     libvirt_domains: VM memory/vCPUs/extra disks for the hypervisor
+playbooks/             site.yml, all-in-one.yml, kdc.yml, nfs-client.yml, deploy-nfs-client-keytabs.yml,
+                       hypervisor.yml, upgrade-debian.yml, unifi-os-server.yml
+roles/                 common, kerberos-client, kerberos-kdc, shares, samba, nfs-server, nfs-client,
+                       libvirt-domain, debian-release-upgrade, unifi-os-server
 scripts/               deploy/validate/test/client-setup helper shell scripts
 tests/                 plain-Python static checks (not pytest/Molecule yet)
 docs/                  architecture, kdc-setup, client-setup, kubernetes-nfs, permissions, troubleshooting
@@ -98,6 +119,9 @@ Active Directory (`samba_security: ads`) is allowed by validation but has not be
 | samba | validate, install, template smb.conf, systemd override, enable smbd/nmbd/winbind, keytab checks | `samba_workgroup`, `samba_realm`, `samba_security`, `samba_kerberos_method`, `samba_shares`, `samba_log_*`, `samba_local_kdc` |
 | nfs-server | validate exports (must use `sec=krb5*`), template /etc/exports, NEED_GSSD/SVCGSSD, nfs.conf (v4 on, v2 off), idmapd domain, systemd override | `nfs_exports: [{path, clients: [{host, options}]}]` |
 | nfs-client | install nfs-common etc., idmapd domain, gssd, NFS versions | `nfs_domain`, `nfs_enable_kerberos`, `nfs_enable_v2/3/4` |
+| libvirt-domain | (hypervisor) memory/vCPUs via `virsh --config` with graceful shutdown/start, LV-backed extra disks, autostart, optional root-LV snapshot | `libvirt_domains`, `libvirt_snapshot_suffix/state/size` |
+| debian-release-upgrade | back up /etc + KDC dump to `/var/backups/pre-<release>`, sources → next release, two-phase upgrade with `--force-confold`, reboot, verify services | `debian_upgrade_from/to/to_major`, `debian_upgrade_verify_services` |
+| unifi-os-server | dedicated /home disk, swap file, podman/uidmap/slirp4netns/passt, pinned + checksummed installer (runs once), services, waits for :11443 | `uos_server_version/installer_url/installer_sha256`, `uos_server_home_device`, `uos_server_swapfile_size_mb` |
 
 Share data models:
 
@@ -166,6 +190,12 @@ and full integration on a fresh Debian VM with a real KDC.
 
 ## Status (verified against the code, Dec 2026)
 
+2026-12-12: VM `file-sever` raised to 4 GB RAM (1 vCPU), given a 32 GB `/home` disk, upgraded Debian 12 → 13
+(kernel 6.12), and UniFi OS Server 6.0.24 installed. Rollback LVM snapshot `cube/file-sever-pre-trixie` (15 GB)
+still exists on the hypervisor; it slows writes and becomes invalid if it fills, so drop it once things are confirmed
+(see Commands). Pre-upgrade backups (/etc, KDC dump, dpkg selections) are in `/var/backups/pre-trixie` on the VM.
+The site.yml roles have **not** been re-run on Debian 13 yet (check `rpc-svcgssd`/`NEED_SVCGSSD` handling first).
+
 Done: project structure, all 7 roles, the KDC and all-in-one playbooks, config validation asserts (task 9),
 Samba logging and access controls (valid_users/valid_groups/read_only/masks/browseable/force_*), NFS per-client
 options with krb5 enforcement, handlers, systemd ordering drop-ins, example vars, docs, K8s examples,
@@ -181,9 +211,30 @@ Open gaps:
 - `common` does not set timezone, locale or hostname, although the design lists them.
 - **Task 15**: an end-to-end test on a fresh Debian VM (SMB and NFS krb5 mounts, access denial) has not been documented.
 
+## UniFi OS Server
+
+- Installed by `roles/unifi-os-server` (6.0.24 pinned; later updates via the web UI, so the role never re-runs the
+  installer once `/usr/local/bin/uosserver` exists). Rootless podman as user `uosserver`; data in `/home/uosserver`
+  on the dedicated `/home` disk. Units: `uosserver`, `uosserver-updater`. CLI: `uosserver status|version|shell`;
+  uninstall: `uosserver-purge` (destructive). Container shell: `su -s /bin/bash uosserver -c 'podman ps'`.
+- Ports: UI 11443/tcp; devices need 8080/tcp (inform) and 3478/udp (STUN); 10001/udp discovery is broadcast-only
+  and does not cross into 10.10.10.0/24, so LAN devices must be adopted L3-style:
+  `set-inform http://10.10.10.110:8080/inform` (or DHCP option 43 / DNS) and the `firewall` VM must allow
+  LAN → 10.10.10.110:8080/tcp, 3478/udp.
+- Installer requirements: Debian 13+/Ubuntu 24.04+, podman ≥ 4.9.3 at `/usr/bin/podman`, 15 GB free under `/home`,
+  2 GB in `/tmp` and `/var/tmp`. Ubiquiti suggests 2 cores / 2 GB RAM for ≤25 devices; the VM has 1 vCPU / 4 GB.
+- To bump the pinned installer: query
+  `https://fw-update.ubnt.com/api/firmware-latest?filter=eq~~product~~unifi-os-server&filter=eq~~platform~~linux-x64`
+  for `_links.data.href` and `sha256_checksum`.
+
 ## Gotchas
 
-- `ansible.cfg` sets `remote_user = ansible`, but the inventory overrides it with `ansible_user: root`.
+- `ansible.cfg` sets `remote_user = ansible`, but the inventory overrides it (`root` on the VM, `gustavo` on `cube`).
+- **Config drift (Dec 2026):** the live `/etc/samba/smb.conf` is Debian's stock sample, so the SMB shares in
+  `group_vars/fileservers.yml` are *not* active. Running `site.yml` would template it (adding shares) and restart smbd,
+  and would also change keytab permissions and `/srv/shares/gitlab-data` ownership. Dry-run with `--check --diff` first.
+- `smb.conf.j2` embeds `ansible_date_time`, so the samba template task always reports "changed".
+- `ansible.cfg` uses `stdout_callback = default` + `callback_result_format = yaml` (the old `yaml` callback was removed).
 - `site.yml` loads `../group_vars/fileservers.yml` explicitly through `vars_files`. That file is gitignored, so a fresh
   clone must create it from `fileservers_example.yml` first.
 - `deploy-nfs-client-keytabs.yml` hard-codes the worker hostnames and `CUBE.K8S` in the keytab filenames, and stages

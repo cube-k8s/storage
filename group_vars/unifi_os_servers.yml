@@ -1,0 +1,8 @@
+---
+# UniFi OS Server hosts (see roles/unifi-os-server)
+
+# Dedicated disk attached by playbooks/hypervisor.yml (virtio serial "uos-home")
+uos_server_home_device: /dev/disk/by-id/virtio-uos-home
+
+# ~2 GB total swap together with the existing 975 MB swap partition
+uos_server_swapfile_size_mb: 1024

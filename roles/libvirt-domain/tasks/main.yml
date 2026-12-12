@@ -1,0 +1,27 @@
+---
+# libvirt-domain role - Main tasks
+
+- name: Validate libvirt_domains entries
+  ansible.builtin.assert:
+    that:
+      - item.name is defined and item.name | length > 0
+      - item.memory_mib is not defined or (item.memory_mib | int) >= 256
+      - item.vcpus is not defined or (item.vcpus | int) >= 1
+      - libvirt_snapshot_suffix | length == 0 or item.root_lv is defined
+    fail_msg: "Invalid libvirt_domains entry: {{ item }}"
+    quiet: true
+  loop: "{{ libvirt_domains }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: Ensure libvirt client tools are present
+  ansible.builtin.command: virsh --version
+  changed_when: false
+  check_mode: false
+
+- name: Manage each domain
+  ansible.builtin.include_tasks: domain.yml
+  loop: "{{ libvirt_domains }}"
+  loop_control:
+    loop_var: domain
+    label: "{{ domain.name }}"

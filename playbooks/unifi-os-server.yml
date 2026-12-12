@@ -1,0 +1,16 @@
+---
+# Install UniFi OS Server on the file server VM.
+#
+# Prerequisites: playbooks/hypervisor.yml (4 GB RAM, /home disk) and
+# playbooks/upgrade-debian.yml (Debian 13).
+#
+# Usage:
+#   ansible-playbook playbooks/unifi-os-server.yml
+
+- name: Deploy UniFi OS Server
+  hosts: unifi_os_servers
+  become: true
+
+  roles:
+    - role: unifi-os-server
+      tags: unifi

@@ -1,0 +1,15 @@
+---
+# Hypervisor (Arch Linux, KVM/libvirt) - cube.host
+# Persistent definition of the VMs this repo manages. See roles/libvirt-domain.
+
+libvirt_domains:
+  # File server VM (Debian): Samba, NFS, Kerberos KDC and UniFi OS Server.
+  # Note: the libvirt domain name really is "file-sever".
+  - name: file-sever
+    root_lv: { vg: cube, lv: file-sever }
+    memory_mib: 4096
+    vcpus: 1
+    disks:
+      # Dedicated /home for UniFi OS Server (its installer needs 15 GB free under
+      # /home; container image and data live in /home/uosserver).
+      - { vg: cube, lv: file-sever-home, size: 32g, target: vdh, serial: uos-home }

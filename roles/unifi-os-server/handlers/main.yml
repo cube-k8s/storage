@@ -1,0 +1,8 @@
+---
+# unifi-os-server role - Handlers
+
+- name: Restart uosserver
+  ansible.builtin.systemd:
+    name: uosserver
+    state: restarted
+  listen: restart uosserver
