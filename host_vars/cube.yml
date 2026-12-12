@@ -14,3 +14,8 @@ libvirt_domains:
       # Dedicated /home for UniFi OS Server (its installer needs 15 GB free under
       # /home; container image and data live in /home/uosserver).
       - { vg: cube, lv: file-sever-home, size: 32g, target: vdh, serial: uos-home }
+
+  # Firewall/router VM between the LAN (virtbr0) and the internal 10.10.10.0/24
+  # network (virtbr1). Only autostart is managed here.
+  - name: firewall
+    autostart: true

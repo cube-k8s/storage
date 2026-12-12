@@ -26,7 +26,9 @@
       {{ _ld_xml.stdout | regex_findall('<vcpu[^>]*>([0-9]+)</vcpu>') | first | int }}
     _ld_blklist: "{{ _ld_info.results[1].stdout }}"
     _ld_autostart: "{{ _ld_info.results[2].stdout is search('Autostart: +enable') }}"
-    _ld_snap_name: "{{ (domain.root_lv.lv ~ '-' ~ libvirt_snapshot_suffix) if libvirt_snapshot_suffix | length > 0 else '' }}"
+    _ld_snap_name: >-
+      {{ (domain.root_lv.lv ~ '-' ~ libvirt_snapshot_suffix)
+         if (libvirt_snapshot_suffix | length > 0 and domain.root_lv is defined) else '' }}
 
 - name: "{{ domain.name }} | Check for existing snapshot"
   ansible.builtin.command: lvs --noheadings -o lv_name {{ domain.root_lv.vg }}/{{ _ld_snap_name }}

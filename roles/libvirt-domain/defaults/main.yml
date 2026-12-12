@@ -16,7 +16,8 @@
 #       - { vg: cube, lv: file-sever-home, size: 32g, target: vdh, serial: uos-home }
 libvirt_domains: []
 
-# Optional LVM snapshot of each domain's root_lv, taken while the domain is shut off.
+# Optional LVM snapshot of each domain's root_lv (domains without root_lv are skipped),
+# taken while the domain is shut off.
 # Pass on the command line, e.g. -e libvirt_snapshot_suffix=pre-trixie
 # Remove it later with:  -e libvirt_snapshot_suffix=pre-trixie -e libvirt_snapshot_state=absent
 libvirt_snapshot_suffix: ""
